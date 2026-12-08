@@ -2261,19 +2261,79 @@ class PromptCompressor:
         return context_probs, context_words
 
     def __chunk_context(self, origin_text, chunk_end_tokens):
+        """
+        Splits `origin_text` into chunks of at most `max_seq_len - 2` tokens
+        (leaving room for CLS and SEP), preferably after a chunk end token.
+
+        The chunks are slices of the original text, so joining them gives the
+        original text back: no whitespace is lost at the chunk boundaries and
+        a word split across two chunks is not turned into subword markers
+        (e.g. "##"). If no chunk end token is found, the chunk is cut before a
+        word that follows whitespace, so words are not split if possible.
+        """
         # leave 2 token for CLS and SEP
         max_len = self.max_seq_len - 2
+        try:
+            encoding = self.tokenizer(
+                origin_text, add_special_tokens=False, return_offsets_mapping=True
+            )
+        except NotImplementedError:
+            # slow tokenizers do not provide offsets
+            return self.__chunk_context_by_tokens(
+                origin_text, chunk_end_tokens, max_len
+            )
+        origin_tokens = self.tokenizer.convert_ids_to_tokens(encoding["input_ids"])
+        offsets = encoding["offset_mapping"]
+        n = len(origin_tokens)
+        if n == 0:
+            return [origin_text]
+
+        def follows_whitespace(idx):
+            prev_end, start = offsets[idx - 1][1], offsets[idx][0]
+            return start > prev_end or origin_text[start : start + 1].isspace()
+
+        def find_cut(st, limit):
+            # returns the index of the first token of the next chunk
+            if n - st <= limit:
+                return n
+            ed = st + limit
+            for j in range(ed - 1, st, -1):
+                if origin_tokens[j] in chunk_end_tokens:
+                    return j + 1
+            for j in range(ed - 1, st, -1):
+                if follows_whitespace(j):
+                    return j
+            return ed
+
+        origin_list = []
+        st, char_st = 0, 0
+        while st < n:
+            limit = max_len
+            while True:
+                cut = find_cut(st, limit)
+                char_ed = len(origin_text) if cut == n else offsets[cut - 1][1]
+                chunk = origin_text[char_st:char_ed]
+                # the slice is tokenized again later, make sure it still fits
+                if limit <= 1 or len(self.tokenizer.tokenize(chunk)) <= max_len:
+                    break
+                limit = min(limit, cut - st) - 1
+            origin_list.append(chunk)
+            st, char_st = cut, char_ed
+        return origin_list
+
+    def __chunk_context_by_tokens(self, origin_text, chunk_end_tokens, max_len):
         origin_list = []
         origin_tokens = self.tokenizer.tokenize(origin_text)
         n = len(origin_tokens)
         st = 0
         while st < n:
-            if st + max_len > n - 1:
+            if st + max_len >= n:
                 chunk = self.tokenizer.convert_tokens_to_string(origin_tokens[st:n])
                 origin_list.append(chunk)
                 break
             else:
-                ed = st + max_len
+                # last token index of the chunk, at most max_len tokens
+                ed = st + max_len - 1
                 for j in range(0, ed - st):
                     if origin_tokens[ed - j] in chunk_end_tokens:
                         ed = ed - j
@@ -2475,9 +2535,22 @@ class PromptCompressor:
         prev_idx = 0
         for chunk_list in context_list:
             n_chunk = len(chunk_list)
-            compressed_context_list.append(
-                "".join(compressed_chunk_list[prev_idx : prev_idx + n_chunk])
-            )
+            compressed_chunks = []
+            for i in range(n_chunk):
+                compressed_chunk = compressed_chunk_list[prev_idx + i]
+                # the compressed chunk loses the whitespace that separated it
+                # from the previous chunk, put it back
+                chunk = chunk_list[i]
+                leading_space = chunk[: len(chunk) - len(chunk.lstrip())]
+                if (
+                    compressed_chunks
+                    and compressed_chunk
+                    and leading_space
+                    and not compressed_chunk[0].isspace()
+                ):
+                    compressed_chunk = leading_space + compressed_chunk
+                compressed_chunks.append(compressed_chunk)
+            compressed_context_list.append("".join(compressed_chunks))
             original_word_list.append([])
             original_word_label_list.append([])
             for i in range(n_chunk):
