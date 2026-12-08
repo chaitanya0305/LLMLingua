@@ -1233,7 +1233,8 @@ class PromptCompressor:
             target_token = 100
         target_token = apply_context_budget(target_token, context_budget)
         res = []
-        used = force_context_ids if force_context_ids is not None else []
+        # copy, so the caller's force_context_ids list is never modified
+        used = list(force_context_ids) if force_context_ids is not None else []
         if context_segs is not None and strict_preserve_uncompressed:
             for idx, _ in enumerate(context):
                 if False in context_segs_compress[idx] and idx not in used:
@@ -1246,6 +1247,7 @@ class PromptCompressor:
             target_token -= context_tokens_length[idx]
             if idx not in used:
                 used.append(idx)
+            res.append(idx)
             if target_token < 0 or (
                 force_context_number is not None and len(res) >= force_context_number
             ):
