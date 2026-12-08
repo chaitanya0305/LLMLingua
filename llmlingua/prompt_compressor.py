@@ -1292,7 +1292,7 @@ class PromptCompressor:
         def keep_sentence(dem_idx: int, sent_keep: int):
             idxs = sorted(dem_g[dem_idx], key=lambda x: sentence_ppl[x])[:sent_keep]
             for idx in idxs:
-                sentence_ppl[idx] += high_priority_bonus
+                sentence_ppl[idx] += priority_bonus
 
         def sync_sentence(sentences, text):
             seen_text = 0
@@ -1373,20 +1373,24 @@ class PromptCompressor:
                 .item()
                 for sentence in context_sentences
             ]
+            # Without a question condition, sentences with a higher perplexity are
+            # kept first (descending sort). With a condition ("before"/"after"),
+            # the score is the perplexity of the question given the sentence, so
+            # lower is better and the sort is ascending. The priority bonus has to
+            # move a sentence towards the kept end of the ranking in both cases.
+            sort_direct = -1 if condition_in_question == "none" else 1
+            priority_bonus = -sort_direct * high_priority_bonus
             if keep_first_sentence:
                 sentence_ppl[:keep_first_sentence] = [
-                    ii + high_priority_bonus
-                    for ii in sentence_ppl[:keep_first_sentence]
+                    ii + priority_bonus for ii in sentence_ppl[:keep_first_sentence]
                 ]
             if keep_last_sentence:
                 sentence_ppl[-keep_last_sentence:] = [
-                    ii + high_priority_bonus
-                    for ii in sentence_ppl[-keep_last_sentence:]
+                    ii + priority_bonus for ii in sentence_ppl[-keep_last_sentence:]
                 ]
             if keep_sentence_number:
                 for dem_idx in range(len(sentences)):
                     keep_sentence(dem_idx, keep_sentence_number)
-            sort_direct = -1 if condition_in_question == "none" else 1
             sent_sort = sorted(
                 enumerate(sentence_ppl), key=lambda x: sort_direct * x[1]
             )
